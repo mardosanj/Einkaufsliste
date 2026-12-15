@@ -6,8 +6,6 @@
 <title data-k>Eventlisten</title>
 <meta name="claude:search" content="Eine Listen-App fürs Handy, mit der man für ein Event wie Silvester mehrere Einkaufs- und Packlisten anlegt, etwa für Frühstück, Abendessen und Kochgruppen. Neue Einträge bekommen Titel, Menge und Kategorie, landen per Vorschlag in den passenden Listen und lassen sich im Einkaufsmodus nach Supermarkt-Gängen sortieren. Mit CSV-Import, CSV-Vorlage und Export, ähnlich einer geteilten Einkaufsliste." data-k>
 <meta name="theme-color" content="#ff5a36" data-k>
-<link rel="preconnect" href="https://fonts.googleapis.com" data-k>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" data-k>
 <style data-k>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#121214);--ink:light-dark(#17171a,#f1f1f3);--mut:light-dark(#686872,#9c9ca6);--line:light-dark(#ebebee,#29292e);--card:light-dark(#f5f5f7,#1c1c20);--acc:#ff5a36;--accink:light-dark(#d63d1b,#ff7a5c);--soft:light-dark(#ffece6,#3a1f18);--ok:light-dark(#14935a,#3fcf80)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -178,10 +176,21 @@ function load(){
  try{emb=JSON.parse($('#state').textContent)}catch(e){}
  try{loc=JSON.parse(localStorage.getItem(KEY))}catch(e){}
  const ok=x=>x&&Array.isArray(x.events);
- S=ok(emb)&&(!ok(loc)||emb.savedAt>=loc.savedAt)?emb:ok(loc)?loc:seed();
- S.learned=S.learned||{};
- if(!Array.isArray(S.route))S.route=DEF_ROUTE.slice();
- DEF_ROUTE.forEach(c=>{if(!S.route.includes(c))S.route.push(c)});
+ S=clean(ok(emb)&&(!ok(loc)||emb.savedAt>=loc.savedAt)?emb:ok(loc)?loc:seed());
+}
+/* Fremde Daten (Backup-Datei, geteilter Stand) prüfen: nur erwartete Felder, Typen und sichere IDs */
+const okId=x=>typeof x==='string'&&/^[a-z0-9]{1,24}$/.test(x)?x:uid();
+const str=(x,n)=>(typeof x==='string'?x:typeof x==='number'?String(x):'').slice(0,n);
+const arr=x=>Array.isArray(x)?x:[];
+function clean(d){
+ const o={v:1,savedAt:+d.savedAt||0,sample:!!d.sample,learned:Object.create(null),route:[],events:[]};
+ if(d.learned&&typeof d.learned==='object')for(const k of Object.keys(d.learned).slice(0,5000)){const v=str(d.learned[k],80);if(v)o.learned[str(k,200)]=v}
+ o.route=[...new Set(arr(d.route).map(c=>str(c,80)).filter(Boolean))];
+ DEF_ROUTE.forEach(c=>{if(!o.route.includes(c))o.route.push(c)});
+ o.events=arr(d.events).map(e=>({id:okId(e&&e.id),name:str(e&&e.name,120)||'Event',date:/^\d{4}-\d{2}-\d{2}$/.test(e&&e.date)?e.date:'',
+  lists:arr(e&&e.lists).map(l=>({id:okId(l&&l.id),name:str(l&&l.name,120)||'Liste',
+   items:arr(l&&l.items).map(i=>({id:okId(i&&i.id),title:str(i&&i.title,200),qty:str(i&&i.qty,60),cat:str(i&&i.cat,80),done:!!(i&&i.done)})).filter(i=>i.title)}))}));
+ return o;
 }
 let A=null,D=null,pubT=0,ro=false;
 const inClaude=!!(window.claude&&window.claude.use);
@@ -262,7 +271,7 @@ function toast(msg,undo){
  $('#tmsg').textContent=msg;$('#tund').hidden=!undo;undoSnap=undo?undo:null;$('#toast').hidden=false;
  clearTimeout(tT);tT=setTimeout(()=>{$('#toast').hidden=true;undoSnap=null},undo?6000:2600);
 }
-$('#tund').onclick=()=>{if(undoSnap){S=JSON.parse(undoSnap);undoSnap=null;save();parseHash();render()}$('#toast').hidden=true};
+$('#tund').onclick=()=>{if(undoSnap){S=clean(JSON.parse(undoSnap));undoSnap=null;save();parseHash();render()}$('#toast').hidden=true};
 const snap=()=>JSON.stringify(S);
 function menu(title,items){
  sheet(`<h2>${esc(title)}</h2><div class="menu">${items.map((it,i)=>`<button type="button" data-m="${i}" class="${it.red?'red':''}">${esc(it.t)}</button>`).join('')}</div>`);
@@ -463,10 +472,11 @@ function csvRecords(text){
  let ix={l:find('liste','list'),t:find('titel','title','artikel','name','eintrag','was'),q:find('menge','anzahl','qty','quantity'),c:find('kategorie','category','cat'),d:find('erledigt','done')};
  let body=rows.slice(1);
  if(ix.t<0){body=rows;ix=rows[0].length===1?{l:-1,t:0,q:-1,c:-1,d:-1}:{l:0,t:1,q:2,c:3,d:-1}}
- const g=(r,i)=>i>=0?(r[i]||''):'';
+ const g=(r,i)=>i>=0?(r[i]||'').replace(/^'(?=[=+\-@])/,'').slice(0,200):'';
  return body.map(r=>({list:g(r,ix.l),title:g(r,ix.t),qty:g(r,ix.q),cat:g(r,ix.c),done:/^(ja|yes|x|1|true)$/i.test(g(r,ix.d))})).filter(r=>r.title);
 }
-const csvCell=v=>/[;"\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
+/* Schutz vor Formel-Injection, wenn die CSV in Excel/LibreOffice geöffnet wird */
+const csvCell=v=>{v=String(v);if(/^[=+@\t\r]/.test(v)||/^-(?![\d\s])/.test(v))v="'"+v;return /[;"\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
 const TEMPLATE='Liste;Titel;Menge;Kategorie\nFrühstück;Brötchen;30 Stk;Brot & Backwaren\nFrühstück;Tomaten;1 kg;\nAbendessen;Tomaten;500 g;Obst & Gemüse\nAbendessen;Raclettekäse;2 kg;\nGetränke;Sekt;6 Flaschen;Alkohol\nAllgemein;Wunderkerzen;3 Pack;\n;Küchenrolle;4 Rollen;\n';
 function importSheet(ev){
  sheet(`<h2>CSV importieren</h2><p class="hint">Spalten: <b>Liste; Titel; Menge; Kategorie</b>. Leere Kategorie wird automatisch zugeordnet, leere Liste per Vorschlag. Fehlende Listen werden angelegt.</p>
@@ -558,7 +568,7 @@ document.addEventListener('click',e=>{
   {t:'Backup laden',f:loadBackup},
   {t:'CSV-Vorlage herunterladen',f:()=>saveFile('eventlisten-vorlage.csv',TEMPLATE,true)},
   {t:'Weg durch den Supermarkt anpassen',f:routeSheet},
-  {t:'Gelernte Kategorien vergessen',f:()=>{const s=snap();S.learned={};save();toast('Zurückgesetzt',s)}}]);
+  {t:'Gelernte Kategorien vergessen',f:()=>{const s=snap();S.learned=Object.create(null);save();toast('Zurückgesetzt',s)}}]);
  else if(a==='shopstart')startShop(ev);
  else if(a==='shopend')go('e-'+ev.id);
  else if(a==='route')routeSheet();
@@ -575,7 +585,7 @@ function startShop(ev){
 function loadBackup(){
  sheet(`<h2>Backup laden</h2><p class="hint">Ersetzt alle Events durch die aus der Datei. Rückgängig ist danach möglich.</p><label>Backup-Datei (.json)<input type="file" id="bf" accept=".json,application/json"></label><div class="acts"><button type="button" class="btn" id="bx">Abbrechen</button></div>`,true);
  $('#bx').onclick=closeSheet;
- $('#bf').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());if(!Array.isArray(d.events))throw 0;const s=snap();S=d;S.learned=S.learned||{};if(!Array.isArray(S.route))S.route=DEF_ROUTE.slice();save();closeSheet();go('');toast('Backup geladen',s)}catch(x){toast('Keine gültige Backup-Datei')}};
+ $('#bf').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());if(!Array.isArray(d.events))throw 0;const s=snap();S=clean(d);save();closeSheet();go('');toast('Backup geladen',s)}catch(x){toast('Keine gültige Backup-Datei')}};
 }
 
 /* ---------- Start ---------- */
